@@ -136,7 +136,9 @@ if [ -n "$DISABLE_REGISTRATION" ]; then
 fi
 if [ -n "$DISABLE_REGISTRATION" ] || [ -n "$ADMIN_USERNAME$ADMIN_PASSWORD" ]; then
     su-exec ${USER} $GITEA_BIN migrate || { echo "osc-entrypoint: database migration failed"; exit 1; }
-    user_rows=$(su-exec ${USER} $GITEA_BIN admin user list 2>/dev/null | tail -n +2 | grep -c . || true)
+    # A failing list must stop the start: reading "no user" from an error would create an admin on a used instance
+    user_list=$(su-exec ${USER} $GITEA_BIN admin user list) || { echo "osc-entrypoint: listing users failed"; exit 1; }
+    user_rows=$(printf '%s\n' "$user_list" | grep -cE '^[0-9]+[[:space:]]' || true)
     if [ "${user_rows:-0}" -eq 0 ]; then
         if [ -n "$ADMIN_USERNAME" ] && [ -n "$ADMIN_PASSWORD" ]; then
             su-exec ${USER} $GITEA_BIN admin user create --admin --username "$ADMIN_USERNAME" --password "$ADMIN_PASSWORD" \
