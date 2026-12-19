@@ -3,6 +3,11 @@ set -e
 
 # OSC-specific environment variable mappings
 
+# An optional OSC option that was not sent still arrives as an empty variable: treat empty as unset
+for v in DISABLE_REGISTRATION ADMIN_USERNAME ADMIN_PASSWORD; do
+    if [ -z "${!v}" ]; then unset "$v"; fi
+done
+
 # Map PORT to HTTP_PORT for Gitea configuration
 export HTTP_PORT="${PORT:-3000}"
 
@@ -113,6 +118,37 @@ fi
 # Ensure correct ownership
 chown -R ${USER}:git /data/gitea /app/gitea /data/git 2>/dev/null || true
 chmod 0755 /data/gitea /app/gitea /data/git
+
+# Closed registration and first admin (osaas-deploy-manager#2601).
+# DISABLE_REGISTRATION is applied to app.ini on every start. The admin pair is used only
+# while the instance has no user. Never leave registration open when it is asked to be closed,
+# and never close it on an instance that has no admin: exit non-zero instead.
+GITEA_BIN=/app/gitea/gitea
+if [ -n "$DISABLE_REGISTRATION" ]; then
+    case "$DISABLE_REGISTRATION" in true|false) ;; *) echo "osc-entrypoint: DISABLE_REGISTRATION must be true or false"; exit 1 ;; esac
+    if grep -q '^DISABLE_REGISTRATION' ${GITEA_CUSTOM}/conf/app.ini; then
+        sed -i "s/^DISABLE_REGISTRATION.*/DISABLE_REGISTRATION = ${DISABLE_REGISTRATION}/" ${GITEA_CUSTOM}/conf/app.ini
+    elif grep -q '^\[service\]' ${GITEA_CUSTOM}/conf/app.ini; then
+        sed -i "/^\[service\]/a DISABLE_REGISTRATION = ${DISABLE_REGISTRATION}" ${GITEA_CUSTOM}/conf/app.ini
+    else
+        printf '\n[service]\nDISABLE_REGISTRATION = %s\n' "${DISABLE_REGISTRATION}" >> ${GITEA_CUSTOM}/conf/app.ini
+    fi
+fi
+if [ -n "$DISABLE_REGISTRATION" ] || [ -n "$ADMIN_USERNAME$ADMIN_PASSWORD" ]; then
+    su-exec ${USER} $GITEA_BIN migrate || { echo "osc-entrypoint: database migration failed"; exit 1; }
+    user_rows=$(su-exec ${USER} $GITEA_BIN admin user list 2>/dev/null | tail -n +2 | grep -c . || true)
+    if [ "${user_rows:-0}" -eq 0 ]; then
+        if [ -n "$ADMIN_USERNAME" ] && [ -n "$ADMIN_PASSWORD" ]; then
+            su-exec ${USER} $GITEA_BIN admin user create --admin --username "$ADMIN_USERNAME" --password "$ADMIN_PASSWORD" \
+                --email "${ADMIN_USERNAME}@localhost" --must-change-password=false >/dev/null \
+                || { echo "osc-entrypoint: creating the admin user failed"; exit 1; }
+        elif [ "$DISABLE_REGISTRATION" = "true" ]; then
+            echo "osc-entrypoint: DisableRegistration is true, the instance has no user and no admin was given: set the AdminUsername and AdminPassword options"
+            exit 1
+        fi
+    fi
+fi
+unset ADMIN_PASSWORD
 
 # Run gitea as git user
 cd /app/gitea
